@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <title>Crash Shots — Play with Shots (Demo)</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+    <div class="wrap">
+        <header>
+            <div>
+                <h1>Crash Shots</h1>
+                <div class="small">Bet with shots instead of money. Cash out before it crashes.</div>
+            </div>
+            <div class="small">Demo — play responsibly</div>
+        </header>
+
+        <div class="grid">
+            <div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center">
+                    <div>
+                        <div class="small">Balance</div>
+                        <div class="balance" id="balance">10</div>
+                        <div class="small note">shots</div>
+                    </div>
+                    <div style="text-align:right">
+                        <div class="small">Round</div>
+                        <div class="muted-pill" id="roundNum">0</div>
+                    </div>
+                </div>
+
+                <label for="bet">Place bet (shots)</label>
+                <input id="bet" type="number" min="1" step="1" value="1" />
+
+                <label for="auto">Auto cashout multiplier (optional, e.g. 2.5)</label>
+                <input id="auto" type="text" placeholder="Leave empty to disable" />
+
+                <div class="controls">
+                    <button id="placeBtn">Place Bet</button>
+                    <button id="startBtn" class="btn-danger" disabled>Start Round</button>
+                    <button id="cashoutBtn" disabled>Cashout</button>
+                </div>
+
+                <div class="note">Last result: <span id="lastResult" class="small">—</span></div>
+
+                <div style="margin-top:12px">
+                    <div class="small">History</div>
+                    <div class="history" id="history"></div>
+                </div>
+
+                <div style="margin-top:12px;display:flex;gap:8px;align-items:center">
+                    <button id="resetBtn" style="background:rgba(255,255,255,0.03);color:var(--muted)">Reset</button>
+                    <div style="flex:1"></div>
+                    <div class="small">Responsible play</div>
+                </div>
+
+                <div class="note" style="margin-top:10px">This is a simulation using "shots" as stake for fun. Do not encourage real intoxication; play responsibly.</div>
+            </div>
+
+            <div class="card">
+                <div class="multibox">
+                    <div id="multiplier" class="multiplier">1.00x</div>
+                    <div id="status" class="status">Waiting for round…</div>
+                </div>
+
+                <div style="display:flex;gap:10px;margin-top:12px;align-items:center">
+                    <div class="small">Auto cashout will trigger at:</div>
+                    <div class="muted-pill" id="autoDisplay">—</div>
+                    <div style="flex:1"></div>
+                    <div class="small">Crash point: <span id="crashDisplay" class="small">—</span></div>
+                </div>
+            </div>
+        </div>
+
+        <footer>
+            <div class="small">Built as a demo. Not real gambling. Refresh to get a fresh session.</div>
+        </footer>
+    </div>
+
+    <script>
+        // GitHub Copilot
+        (function(){
+            // DOM
+            const balanceEl = document.getElementById('balance');
+            const betEl = document.getElementById('bet');
+            const placeBtn = document.getElementById('placeBtn');
+            const startBtn = document.getElementById('startBtn');
+            const cashoutBtn = document.getElementById('cashoutBtn');
+            const multiplierEl = document.getElementById('multiplier');
+            const statusEl = document.getElementById('status');
+            const lastResultEl = document.getElementById('lastResult');
+            const historyEl = document.getElementById('history');
+            const roundNumEl = document.getElementById('roundNum');
+            const resetBtn = document.getElementById('resetBtn');
+            const autoEl = document.getElementById('auto');
+            const autoDisplay = document.getElementById('autoDisplay');
+            const crashDisplay = document.getElementById('crashDisplay');
+
+            // State
+            let balance = 10;
+            let round = 0;
+            let currentBet = 0;
+            let running = false;
+            let cashedOut = false;
+            let crashMultiplier = 1.0;
+            let duration = 3;
+            let growthRate = 0;
+            let startTime = 0;
+            let rafId = null;
+
+            function updateUI(){
+                balanceEl.textContent = balance;
+                roundNumEl.textContent = round;
+                placeBtn.disabled = running;
+                startBtn.disabled = running || currentBet <= 0;
+                cashoutBtn.disabled = !running || cashedOut;
+                autoDisplay.textContent = autoEl.value ? autoEl.value + "x" : "—";
+                crashDisplay.textContent = running ? "hidden until round end" : "—";
+            }
+
+            function addHistory(entry){
+                const row = document.createElement('div');
+                row.className = 'hist-row';
+                row.innerHTML = `<div>${entry.label}</div><div>${entry.result}</div>`;
+                historyEl.prepend(row);
+                // keep up to 40
+                while(historyEl.children.length>40) historyEl.removeChild(historyEl.lastChild);
+            }
+
+            function placeBet(){
+                const bet = Math.floor(Number(betEl.value) || 0);
+                if(bet <= 0){ alert('Enter a valid bet (shots).'); return; }
+                if(bet > balance){ alert('Not enough shots.'); return; }
+                currentBet = bet;
+                statusEl.textContent = `Bet placed: ${currentBet} shots`;
+                startBtn.disabled = false;
+                updateUI();
+            }
+
+            function prepareRound(){
+                // Sample a random crash multiplier using a capped distribution
+                // Choose crash between 1.01 and 25 (log-uniform-ish)
+                const min = 1.01;
+                const max = 25;
+                // Sample log-uniform for varied results but capped
+                const u = Math.random();
+                crashMultiplier = Math.exp(Math.log(min) + u * (Math.log(max) - Math.log(min)));
+                crashMultiplier = Math.max(1.01, Math.round(crashMultiplier * 100) / 100);
+                // choose duration 2-7s
+                duration = 2 + Math.random() * 5;
+                growthRate = Math.log(crashMultiplier) / duration;
+            }
+
+            function startRound(){
+                if(currentBet <= 0){ alert('Place a bet first.'); return; }
+                running = true;
+                cashedOut = false;
+                round += 1;
+                // lock and deduct bet immediately from balance to simulate stake
+                balance -= currentBet;
+                prepareRound();
+                startTime = performance.now();
+                statusEl.textContent = 'Running…';
+                multiplierEl.textContent = '1.00x';
+                crashDisplay.textContent = 'hidden until round end';
+                updateUI();
+                rafId = requestAnimationFrame(tick);
+            }
+
+            function tick(now){
+                const t = (now - startTime) / 1000;
+                let m = Math.exp(growthRate * t);
+                if(m < 1) m = 1;
+                // display with two decimals
+                multiplierEl.textContent = m.toFixed(2) + 'x';
+
+                // check auto cashout
+                const auto = parseFloat(autoEl.value);
+                if(auto > 0 && !cashedOut && m >= auto){
+                    doCashout(m);
+                }
+
+                if(t >= duration){
+                    // crash
+                    onCrash(crashMultiplier);
+                    return;
+                }
+                rafId = requestAnimationFrame(tick);
+            }
+
+            function doCashout(currentMultiplier){
+                if(!running || cashedOut) return;
+                cashedOut = true;
+                // winnings in shots (rounded down to integer shots)
+                const winShots = Math.floor(currentBet * currentMultiplier);
+                balance += winShots;
+                statusEl.textContent = `Cashed out at ${currentMultiplier.toFixed(2)}x (+${winShots} shots)`;
+                lastResultEl.textContent = `Cashed ${winShots} shots at ${currentMultiplier.toFixed(2)}x`;
+                addHistory({label:`Round ${round} — Cashout`, result:`${winShots} shots @ ${currentMultiplier.toFixed(2)}x`});
+                // stop animation and reveal crash after small delay
+                if(rafId) cancelAnimationFrame(rafId);
+                // reveal crash point
+                setTimeout(()=> {
+                    multiplierEl.textContent = crashMultiplier.toFixed(2) + 'x (crashed)';
+                    statusEl.textContent = 'Round ended';
+                    running = false;
+                    currentBet = 0;
+                    updateUI();
+                }, 600);
+            }
+
+            function onCrash(crashAt){
+                if(rafId) cancelAnimationFrame(rafId);
+                multiplierEl.textContent = crashAt.toFixed(2) + 'x (crashed)';
+                // if player didn't cash out, they already had bet deducted and lost it
+                if(!cashedOut){
+                    statusEl.textContent = `Crashed at ${crashAt.toFixed(2)}x — you lost ${currentBet} shots`;
+                    lastResultEl.textContent = `Lost ${currentBet} shots @ crash ${crashAt.toFixed(2)}x`;
+                    addHistory({label:`Round ${round} — Lost`, result:`-${currentBet} shots @ ${crashAt.toFixed(2)}x`});
+                    currentBet = 0;
+                }
+                running = false;
+                updateUI();
+            }
+
+            // Event bindings
+            placeBtn.addEventListener('click', placeBet);
+            startBtn.addEventListener('click', startRound);
+            cashoutBtn.addEventListener('click', ()=> {
+                if(!running) return;
+                // parse current multiplier displayed
+                const displayed = parseFloat(multiplierEl.textContent) || 1.0;
+                doCashout(displayed);
+            });
+
+            resetBtn.addEventListener('click', ()=> {
+                if(confirm('Reset session? Balance and history will be cleared.')){
+                    balance = 10; round = 0; currentBet = 0; running = false; cashedOut = false;
+                    historyEl.innerHTML = ''; lastResultEl.textContent = '—'; multiplierEl.textContent = '1.00x';
+                    statusEl.textContent = 'Waiting for round…'; updateUI();
+                }
+            });
+
+            // Simple keyboard: P = place, S = start, C = cashout
+            document.addEventListener('keydown', (e)=>{
+                if(e.key.toLowerCase() === 'p') placeBet();
+                if(e.key.toLowerCase() === 's') startBtn.click();
+                if(e.key.toLowerCase() === 'c') cashoutBtn.click();
+            });
+
+            // Init UI
+            updateUI();
+        })();
+    </script>
+</body>
+</html>
