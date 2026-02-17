@@ -25,5 +25,20 @@ footer{margin-top:14px;font-size:12px;color:var(--muted)}
 .note{font-size:13px;color:var(--muted);margin-top:8px}
 .center{display:flex;align-items:center;justify-content:center}
 .muted-pill{background:rgba(255,255,255,0.02);padding:6px 8px;border-radius:8px;font-size:13px;color:var(--muted)}
+
+/* QR modal */
+#qrModal{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(2,6,23,0.6);z-index:60}
+#qrModal[hidden]{display:none}
+.qr-card{padding:18px;border-radius:12px;display:flex;align-items:center;gap:16px;box-shadow:0 8px 40px rgba(2,6,23,0.6);background:linear-gradient(180deg,rgba(255,255,255,0.02),transparent)}
+#qrImage{width:220px;height:220px;border-radius:6px;background:white}
+
+/* player list */
+.player-list{display:flex;flex-direction:column;gap:6px;margin-top:6px}
+.player-row{display:flex;justify-content:space-between;gap:10px;padding:8px;border-radius:8px;background:rgba(255,255,255,0.01);font-size:13px;align-items:center}
+.player-name{font-weight:600}
+.player-balance{color:var(--muted)}
+.player-bet{background:rgba(255,255,255,0.02);padding:4px 6px;border-radius:6px;font-size:12px}
+.player-cashed{color:var(--accent);font-weight:700}
+
 @media (max-width:780px){.grid{grid-template-columns:1fr;}.multibox{height:200px}.balance{font-size:26px}}
 

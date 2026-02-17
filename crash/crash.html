@@ -18,6 +18,8 @@
                 <div style="display:flex;gap:8px;align-items:center">
                     <button id="hostBtn" class="muted-pill" style="padding:6px 10px">Host Game</button>
                     <div class="small">Code: <span id="roomCode">—</span></div>
+                    <button id="qrBtn" class="muted-pill" title="Show QR to join" style="padding:6px 8px">QR</button>
+                    <button id="restartBtnNet" class="muted-pill" title="Restart game (host only)" style="padding:6px 8px;display:none">Restart</button>
                 </div>
                 <div style="display:flex;gap:6px;align-items:center;margin-top:6px">
                     <input id="joinCode" placeholder="Room code" style="padding:6px;border-radius:6px;background:transparent;border:1px solid rgba(255,255,255,0.04);color:var(--muted)" />
@@ -55,6 +57,18 @@
                 <div class="note">Last result: <span id="lastResult" class="small">—</span></div>
 
                 <div style="margin-top:12px">
+                    <div class="small">Players</div>
+                    <div id="playersList" class="player-list"></div>
+                </div>
+
+                <div style="margin-top:12px">
+                    <div style="display:flex;gap:8px;align-items:center;">
+                        <input id="displayName" placeholder="Your name" style="flex:1;padding:6px;border-radius:6px;background:transparent;border:1px solid rgba(255,255,255,0.04);color:var(--muted)" />
+                        <button id="setNameBtn" class="muted-pill">Set</button>
+                    </div>
+                </div>
+
+                <div style="margin-top:12px">
                     <div class="small">History</div>
                     <div class="history" id="history"></div>
                 </div>
@@ -86,6 +100,36 @@
         <footer>
             <div class="small">Built as a demo. Not real gambling. Refresh to get a fresh session.</div>
         </footer>
+    </div>
+
+    <!-- QR modal (hidden by default) -->
+    <div id="qrModal" class="qr-modal" hidden>
+        <div class="qr-card card">
+            <div style="display:flex;flex-direction:column;align-items:center;">
+                <div id="qrCanvas" style="width:220px;height:220px;display:flex;align-items:center;justify-content:center;background:white;border-radius:6px"></div>
+                <img id="qrImage" alt="QR code" style="width:220px;height:220px;border-radius:6px;background:white;display:none" />
+                <div style="margin-top:8px;display:flex;gap:6px;align-items:center;">
+                    <input id="shareUrl" readonly style="min-width:220px;padding:6px;border-radius:6px;background:transparent;border:1px solid rgba(255,255,255,0.04);color:var(--muted)" />
+                    <button id="copyShare" class="muted-pill">Copy</button>
+                    <button id="closeQr" class="muted-pill">Close</button>
+                </div>
+                <div class="small" style="margin-top:6px">Scan or copy URL to join</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Scoreboard modal -->
+    <div id="scoreModal" class="qr-modal" hidden>
+      <div class="qr-card card" style="min-width:320px;max-width:480px">
+        <div style="display:flex;flex-direction:column;gap:12px;align-items:center;padding:8px">
+          <h3 style="margin:0">Game Over — Scoreboard</h3>
+          <div id="scoreList" style="width:100%"></div>
+          <div style="display:flex;gap:8px;">
+            <button id="scoreRestart" class="muted-pill" style="display:none">Restart Game</button>
+            <button id="closeScore" class="muted-pill">Close</button>
+          </div>
+        </div>
+      </div>
     </div>
 
     <script src="client.js"></script>
@@ -122,18 +166,24 @@
             let growthRate = 0;
             let startTime = 0;
             let rafId = null;
+            // server-provided players map when connected
+            let playersMap = {};
 
             function updateUI(){
-                balanceEl.textContent = balance;
+                // if connected and server has player info, prefer that authoritative state
+                const me = (net().connected && net().playerId && playersMap[net().playerId]) ? playersMap[net().playerId] : null;
+                if(me){ balanceEl.textContent = me.balance; currentBet = me.bet || 0; cashedOut = !!me.cashed; }
+                else { balanceEl.textContent = balance; }
+
                 roundNumEl.textContent = round;
-                placeBtn.disabled = running;
+                placeBtn.disabled = running || (me ? me.bet>0 : false);
                 // start button only enabled for host when networked
                 if(net().connected){
                     startBtn.disabled = !net().isHost || running || currentBet <= 0;
                 } else {
                     startBtn.disabled = running || currentBet <= 0;
                 }
-                cashoutBtn.disabled = !running || cashedOut;
+                cashoutBtn.disabled = !running || cashedOut || (me ? me.bet<=0 : false);
                 autoDisplay.textContent = autoEl.value ? autoEl.value + "x" : "—";
                 crashDisplay.textContent = running ? "hidden until round end" : "—";
             }
@@ -150,13 +200,19 @@
             function placeBet(){
                 const bet = Math.floor(Number(betEl.value) || 0);
                 if(bet <= 0){ alert('Enter a valid bet (shots).'); return; }
-                if(bet > balance){ alert('Not enough shots.'); return; }
+                // prefer server-authoritative balance when connected
+                const me = (net().connected && net().playerId && playersMap[net().playerId]) ? playersMap[net().playerId] : null;
+                const bal = me ? me.balance : balance;
+                if(bet > bal){ alert('Not enough shots.'); return; }
                 currentBet = bet;
                 statusEl.textContent = `Bet placed: ${currentBet} shots`;
-                // if networked and not host, inform server
-                if(net().connected && !net().isHost){
+                // if networked, inform server (server will deduct and broadcast updated player_list)
+                if(net().connected){
                     net().send({ type: 'place_bet', bet: currentBet });
                     statusEl.textContent = `Bet placed: ${currentBet} shots (sent)`;
+                } else {
+                    // local single-player deduct immediately
+                    balance -= currentBet;
                 }
                 startBtn.disabled = false;
                 updateUI();
@@ -173,12 +229,15 @@
 
             function startRoundHost(){
                 if(currentBet <= 0){ alert('Place a bet first.'); return; }
+                // server-authoritative when networked: ask server to start the round
+                if(net().connected){
+                    if(!net().isHost){ alert('Only the host can start the round.'); return; }
+                    net().send({ type: 'start_round' });
+                    return;
+                }
+                // local single-player behavior (existing)
                 running = true; cashedOut = false; round += 1; balance -= currentBet;
                 prepareRound(); startTime = performance.now(); statusEl.textContent = 'Running…'; multiplierEl.textContent = '1.00x'; crashDisplay.textContent = 'hidden until round end'; updateUI();
-                // notify server that host started round (server will broadcast to players)
-                if(net().connected && net().isHost){
-                    net().send({ type: 'start_round', crashMultiplier, duration });
-                }
                 rafId = requestAnimationFrame(tickHost);
             }
 
@@ -224,14 +283,22 @@
             function doCashout(currentMultiplier){
                 if(!running || cashedOut) return;
                 cashedOut = true;
+                // server-authoritative when networked
+                if(net().connected){
+                    statusEl.textContent = `Cashed out at ${Number(currentMultiplier).toFixed(2)}x (sent)`;
+                    lastResultEl.textContent = `Cashed at ${Number(currentMultiplier).toFixed(2)}x`;
+                    addHistory({label:`Round ${round} — Cashout (requested)`, result:`@ ${Number(currentMultiplier).toFixed(2)}x`});
+                    net().send({ type: 'cashout' });
+                    updateUI();
+                    return;
+                }
+                // local single-player: compute winnings immediately
                 const winShots = Math.floor(currentBet * currentMultiplier);
                 balance += winShots;
                 statusEl.textContent = `Cashed out at ${currentMultiplier.toFixed(2)}x (+${winShots} shots)`;
                 lastResultEl.textContent = `Cashed ${winShots} shots at ${currentMultiplier.toFixed(2)}x`;
                 addHistory({label:`Round ${round} — Cashout`, result:`${winShots} shots @ ${currentMultiplier.toFixed(2)}x`});
                 if(rafId) cancelAnimationFrame(rafId);
-                // notify server about cashout when networked
-                if(net().connected){ net().send({ type: 'cashout', multiplier: currentMultiplier }); }
                 setTimeout(()=> {
                     multiplierEl.textContent = crashMultiplier.toFixed(2) + 'x (crashed)';
                     statusEl.textContent = 'Round ended';
@@ -280,11 +347,11 @@
 
             // Networking hooks called by client.js
             function onRoundStart(msg){
-                // msg: { crashMultiplier, duration }
-                // clients (non-host) respond to this by starting local round UI (no RAF)
-                if(net().connected && net().isHost) return; // host already started locally
+                // msg: { crashMultiplier, duration, round }
+                // server-authoritative start: update UI to running state (no client RAF)
                 crashMultiplier = msg.crashMultiplier; duration = msg.duration; growthRate = Math.log(crashMultiplier) / duration;
-                running = true; cashedOut = false; round += 1; balance -= currentBet; startTime = performance.now(); statusEl.textContent = 'Running…'; multiplierEl.textContent = '1.00x'; updateUI();
+                running = true; cashedOut = false; round = msg.round || (round+1);
+                startTime = performance.now(); statusEl.textContent = 'Running…'; multiplierEl.textContent = '1.00x'; updateUI();
             }
 
             function handlePlayerJoined(msg){
@@ -302,10 +369,42 @@
             function onRoundEnd(msg){
                 // msg: { crashAt }
                 crashDisplay.textContent = msg.crashAt ? msg.crashAt.toFixed(2) + 'x' : '—';
-                // if not host and round still running locally, finalize
-                if(net().connected && !net().isHost){
-                    onCrash(msg.crashAt);
-                }
+                // stop running UI; server will broadcast updated player_list with balances
+                running = false; updateUI();
+            }
+
+            function handlePlayerList(msg){
+                // msg.players = [{id,name,balance,bet,cashed,isHost}, ...]
+                playersMap = {};
+                const container = document.getElementById('playersList');
+                if(!container) return;
+                container.innerHTML = '';
+                msg.players.forEach(p=>{
+                    playersMap[p.id] = p;
+                    const row = document.createElement('div');
+                    row.className = 'player-row';
+                    if(net().playerId === p.id) row.style.boxShadow = 'inset 0 0 0 2px rgba(0,212,255,0.06)';
+                    const left = document.createElement('div');
+                    left.innerHTML = `<div class="player-name">${p.name}${p.isHost? ' (host)':''}</div><div class="player-balance">${p.balance} shots</div>`;
+                    const right = document.createElement('div');
+                    right.style.display = 'flex'; right.style.gap = '8px'; right.style.alignItems='center';
+                    if(p.bet && p.bet>0) { const b = document.createElement('div'); b.className='player-bet'; b.textContent = `${p.bet} bet`; right.appendChild(b); }
+                    if(p.cashed) { const c = document.createElement('div'); c.className='player-cashed'; c.textContent='Cashed'; right.appendChild(c); }
+                    row.appendChild(left); row.appendChild(right);
+                    container.appendChild(row);
+                });
+                // update local UI state from server data
+                const me = net().playerId ? playersMap[net().playerId] : null;
+                if(me){ balance = me.balance; currentBet = me.bet || 0; cashedOut = !!me.cashed; }
+                round = msg.round || round;
+                updateUI();
+            }
+
+            function resetGame(){
+                historyEl.innerHTML = '';
+                multiplierEl.textContent = '1.00x';
+                statusEl.textContent = 'Waiting for round…';
+                updateUI();
             }
 
             function setRemoteMultiplier(m){
@@ -327,6 +426,8 @@
                 handlePlayerJoined,
                 handleBetPlaced,
                 handlePlayerCashed,
+                handlePlayerList,
+                resetGame,
                 updateUI
             };
         })();
