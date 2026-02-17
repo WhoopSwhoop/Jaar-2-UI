@@ -13,7 +13,17 @@
                 <h1>Crash Shots</h1>
                 <div class="small">Bet with shots instead of money. Cash out before it crashes.</div>
             </div>
-            <div class="small">Demo — play responsibly</div>
+            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px">
+                <div id="netStatus" class="small">Demo — play responsibly</div>
+                <div style="display:flex;gap:8px;align-items:center">
+                    <button id="hostBtn" class="muted-pill" style="padding:6px 10px">Host Game</button>
+                    <div class="small">Code: <span id="roomCode">—</span></div>
+                </div>
+                <div style="display:flex;gap:6px;align-items:center;margin-top:6px">
+                    <input id="joinCode" placeholder="Room code" style="padding:6px;border-radius:6px;background:transparent;border:1px solid rgba(255,255,255,0.04);color:var(--muted)" />
+                    <button id="joinBtn" class="muted-pill">Join</button>
+                </div>
+            </div>
         </header>
 
         <div class="grid">
@@ -78,9 +88,13 @@
         </footer>
     </div>
 
+    <script src="client.js"></script>
     <script>
-        // GitHub Copilot
-        (function(){
+        // Game logic with optional networking hooks (window.net)
+        window.game = (function(){
+            // dynamic network accessor (client.js sets window.net)
+            function net() { return window.net || { connected:false, isHost:false, send:()=>{} }; }
+
             // DOM
             const balanceEl = document.getElementById('balance');
             const betEl = document.getElementById('bet');
@@ -113,7 +127,12 @@
                 balanceEl.textContent = balance;
                 roundNumEl.textContent = round;
                 placeBtn.disabled = running;
-                startBtn.disabled = running || currentBet <= 0;
+                // start button only enabled for host when networked
+                if(net().connected){
+                    startBtn.disabled = !net().isHost || running || currentBet <= 0;
+                } else {
+                    startBtn.disabled = running || currentBet <= 0;
+                }
                 cashoutBtn.disabled = !running || cashedOut;
                 autoDisplay.textContent = autoEl.value ? autoEl.value + "x" : "—";
                 crashDisplay.textContent = running ? "hidden until round end" : "—";
@@ -134,94 +153,104 @@
                 if(bet > balance){ alert('Not enough shots.'); return; }
                 currentBet = bet;
                 statusEl.textContent = `Bet placed: ${currentBet} shots`;
+                // if networked and not host, inform server
+                if(net().connected && !net().isHost){
+                    net().send({ type: 'place_bet', bet: currentBet });
+                    statusEl.textContent = `Bet placed: ${currentBet} shots (sent)`;
+                }
                 startBtn.disabled = false;
                 updateUI();
             }
 
             function prepareRound(){
                 // Sample a random crash multiplier using a capped distribution
-                // Choose crash between 1.01 and 25 (log-uniform-ish)
-                const min = 1.01;
-                const max = 25;
-                // Sample log-uniform for varied results but capped
-                const u = Math.random();
+                const min = 1.01; const max = 25; const u = Math.random();
                 crashMultiplier = Math.exp(Math.log(min) + u * (Math.log(max) - Math.log(min)));
                 crashMultiplier = Math.max(1.01, Math.round(crashMultiplier * 100) / 100);
-                // choose duration 2-7s
                 duration = 2 + Math.random() * 5;
                 growthRate = Math.log(crashMultiplier) / duration;
             }
 
-            function startRound(){
+            function startRoundHost(){
                 if(currentBet <= 0){ alert('Place a bet first.'); return; }
-                running = true;
-                cashedOut = false;
-                round += 1;
-                // lock and deduct bet immediately from balance to simulate stake
-                balance -= currentBet;
-                prepareRound();
-                startTime = performance.now();
-                statusEl.textContent = 'Running…';
-                multiplierEl.textContent = '1.00x';
-                crashDisplay.textContent = 'hidden until round end';
-                updateUI();
-                rafId = requestAnimationFrame(tick);
+                running = true; cashedOut = false; round += 1; balance -= currentBet;
+                prepareRound(); startTime = performance.now(); statusEl.textContent = 'Running…'; multiplierEl.textContent = '1.00x'; crashDisplay.textContent = 'hidden until round end'; updateUI();
+                // notify server that host started round (server will broadcast to players)
+                if(net().connected && net().isHost){
+                    net().send({ type: 'start_round', crashMultiplier, duration });
+                }
+                rafId = requestAnimationFrame(tickHost);
             }
 
-            function tick(now){
+            function startRound(){
+                if(net().connected){
+                    if(!net().isHost){ alert('Only the host can start the round.'); return; }
+                    startRoundHost();
+                } else {
+                    // single-player/local
+                    if(currentBet <= 0){ alert('Place a bet first.'); return; }
+                    startRoundHost();
+                }
+            }
+
+            function tickHost(now){
                 const t = (now - startTime) / 1000;
                 let m = Math.exp(growthRate * t);
                 if(m < 1) m = 1;
-                // display with two decimals
                 multiplierEl.textContent = m.toFixed(2) + 'x';
+                // host sends ticks to server to relay
+                if(net().connected && net().isHost){ net().send({ type: 'tick', multiplier: m }); }
 
-                // check auto cashout
+                // check auto cashout for host
                 const auto = parseFloat(autoEl.value);
-                if(auto > 0 && !cashedOut && m >= auto){
+                if(auto > 0 && !cashedOut && m >= auto){ doCashout(m); }
+
+                if(t >= duration){ onCrash(crashMultiplier); return; }
+                rafId = requestAnimationFrame(tickHost);
+            }
+
+            function setRemoteMultiplier(m){
+                // Called for non-host clients when receiving tick messages
+                multiplierEl.textContent = Number(m).toFixed(2) + 'x';
+                // check auto cashout for players (will trigger local cashout + notify server)
+                const auto = parseFloat(autoEl.value);
+                if(net().connected && !net().isHost && auto > 0 && !cashedOut && m >= auto){
+                    // send cashout request to server and perform local cashout
+                    net().send({ type: 'cashout', multiplier: m });
                     doCashout(m);
                 }
-
-                if(t >= duration){
-                    // crash
-                    onCrash(crashMultiplier);
-                    return;
-                }
-                rafId = requestAnimationFrame(tick);
             }
 
             function doCashout(currentMultiplier){
                 if(!running || cashedOut) return;
                 cashedOut = true;
-                // winnings in shots (rounded down to integer shots)
                 const winShots = Math.floor(currentBet * currentMultiplier);
                 balance += winShots;
                 statusEl.textContent = `Cashed out at ${currentMultiplier.toFixed(2)}x (+${winShots} shots)`;
                 lastResultEl.textContent = `Cashed ${winShots} shots at ${currentMultiplier.toFixed(2)}x`;
                 addHistory({label:`Round ${round} — Cashout`, result:`${winShots} shots @ ${currentMultiplier.toFixed(2)}x`});
-                // stop animation and reveal crash after small delay
                 if(rafId) cancelAnimationFrame(rafId);
-                // reveal crash point
+                // notify server about cashout when networked
+                if(net().connected){ net().send({ type: 'cashout', multiplier: currentMultiplier }); }
                 setTimeout(()=> {
                     multiplierEl.textContent = crashMultiplier.toFixed(2) + 'x (crashed)';
                     statusEl.textContent = 'Round ended';
-                    running = false;
-                    currentBet = 0;
-                    updateUI();
+                    running = false; currentBet = 0; updateUI();
                 }, 600);
             }
 
             function onCrash(crashAt){
                 if(rafId) cancelAnimationFrame(rafId);
                 multiplierEl.textContent = crashAt.toFixed(2) + 'x (crashed)';
-                // if player didn't cash out, they already had bet deducted and lost it
                 if(!cashedOut){
                     statusEl.textContent = `Crashed at ${crashAt.toFixed(2)}x — you lost ${currentBet} shots`;
                     lastResultEl.textContent = `Lost ${currentBet} shots @ crash ${crashAt.toFixed(2)}x`;
                     addHistory({label:`Round ${round} — Lost`, result:`-${currentBet} shots @ ${crashAt.toFixed(2)}x`});
                     currentBet = 0;
                 }
-                running = false;
-                updateUI();
+                running = false; updateUI();
+                // notify server round ended
+                if(net().connected && net().isHost){ net().send({ type: 'round_end', crashAt }); }
             }
 
             // Event bindings
@@ -229,8 +258,8 @@
             startBtn.addEventListener('click', startRound);
             cashoutBtn.addEventListener('click', ()=> {
                 if(!running) return;
-                // parse current multiplier displayed
                 const displayed = parseFloat(multiplierEl.textContent) || 1.0;
+                if(net().connected && !net().isHost){ net().send({ type: 'cashout', multiplier: displayed }); }
                 doCashout(displayed);
             });
 
@@ -242,15 +271,64 @@
                 }
             });
 
-            // Simple keyboard: P = place, S = start, C = cashout
+            // Simple keyboard
             document.addEventListener('keydown', (e)=>{
                 if(e.key.toLowerCase() === 'p') placeBet();
                 if(e.key.toLowerCase() === 's') startBtn.click();
                 if(e.key.toLowerCase() === 'c') cashoutBtn.click();
             });
 
-            // Init UI
-            updateUI();
+            // Networking hooks called by client.js
+            function onRoundStart(msg){
+                // msg: { crashMultiplier, duration }
+                // clients (non-host) respond to this by starting local round UI (no RAF)
+                if(net().connected && net().isHost) return; // host already started locally
+                crashMultiplier = msg.crashMultiplier; duration = msg.duration; growthRate = Math.log(crashMultiplier) / duration;
+                running = true; cashedOut = false; round += 1; balance -= currentBet; startTime = performance.now(); statusEl.textContent = 'Running…'; multiplierEl.textContent = '1.00x'; updateUI();
+            }
+
+            function handlePlayerJoined(msg){
+                addHistory({ label: 'Player joined', result: msg.playerId });
+            }
+
+            function handleBetPlaced(msg){
+                addHistory({ label: `Player ${msg.playerId} bet`, result: `${msg.bet} shots` });
+            }
+
+            function handlePlayerCashed(msg){
+                addHistory({ label: `Player ${msg.playerId} cashed`, result: `at ${Number(msg.multiplier).toFixed(2)}x` });
+            }
+
+            function onRoundEnd(msg){
+                // msg: { crashAt }
+                crashDisplay.textContent = msg.crashAt ? msg.crashAt.toFixed(2) + 'x' : '—';
+                // if not host and round still running locally, finalize
+                if(net().connected && !net().isHost){
+                    onCrash(msg.crashAt);
+                }
+            }
+
+            function setRemoteMultiplier(m){
+                // update multiplier from host ticks
+                multiplierEl.textContent = Number(m).toFixed(2) + 'x';
+                // check auto cashout for clients
+                const auto = parseFloat(autoEl.value);
+                if(net().connected && !net().isHost && auto > 0 && !cashedOut && m >= auto){
+                    net().send({ type: 'cashout', multiplier: m });
+                    doCashout(m);
+                }
+            }
+
+            // Expose hooks used by client.js
+            return {
+                onRoundStart,
+                setRemoteMultiplier,
+                onRoundEnd,
+                handlePlayerJoined,
+                handleBetPlaced,
+                handlePlayerCashed,
+                updateUI
+            };
         })();
     </script>
 </body>
