@@ -57,6 +57,13 @@ const PORT = process.env.PORT || 3000;
 // Simple in-memory rooms map
 const rooms = new Map();
 
+const COLOR_PALETTE = ['#e6194b','#3cb44b','#ffe119','#4363d8','#f58231','#911eb4','#46f0f0','#f032e6','#bcf60c','#fabebe','#008080','#e6beff','#9a6324','#fffac8','#800000','#aaffc3','#808000','#ffd8b1','#000075','#808080'];
+function pickColorForRoom(room){
+  const used = new Set(Object.values(room.players || {}).map(p => p.color).filter(Boolean));
+  for(const c of COLOR_PALETTE) if(!used.has(c)) return c;
+  return COLOR_PALETTE[Math.floor(Math.random()*COLOR_PALETTE.length)];
+}
+
 function makeId() {
   return Math.floor(1000 + Math.random() * 9000).toString();
 }
@@ -75,7 +82,7 @@ function broadcastPlayerList(roomCode){
   const room = rooms.get(roomCode);
   if(!room) return;
   const players = Object.values(room.players || {}).map(p=>({
-    id: p.id, name: p.name, balance: p.balance, bet: p.bet || 0, cashed: !!p.cashed, isHost: !!p.isHost
+    id: p.id, name: p.name, balance: p.balance, bet: p.bet || 0, cashed: !!p.cashed, isHost: !!p.isHost, color: p.color || null
   }));
   const payload = { type: 'player_list', players, round: room.roundsPlayed || 0, maxRounds: room.maxRounds || 5, running: !!room.running };
   broadcastRoom(roomCode, payload);
@@ -109,9 +116,10 @@ wss.on('connection', function connection(ws, req) {
         growthRate: 0,
         startTime: 0
       };
-      // add host as a player
+      // add host as a player (assign a color)
       ws.playerId = ws.id;
-      room.players[ws.playerId] = { id: ws.playerId, name: 'Host', balance: START_BALANCE, bet:0, cashed:false, isHost:true };
+      const hostColor = pickColorForRoom(room);
+      room.players[ws.playerId] = { id: ws.playerId, name: 'Host', balance: START_BALANCE, bet:0, cashed:false, isHost:true, color: hostColor };
       rooms.set(code, room);
       ws.roomCode = code; ws.isHost = true;
       ws.send(JSON.stringify({ type: 'room_created', code, playerId: ws.playerId }));
@@ -130,9 +138,10 @@ wss.on('connection', function connection(ws, req) {
       ws.roomCode = code;
       ws.playerId = ws.id;
       ws.isHost = false;
-      // create a player record
+      // create a player record (assign color)
       const START_BALANCE = 10;
-      room.players[ws.playerId] = { id: ws.playerId, name: `Player-${ws.playerId.slice(0,4)}`, balance: START_BALANCE, bet:0, cashed:false, isHost:false };
+      const playerColor = pickColorForRoom(room);
+      room.players[ws.playerId] = { id: ws.playerId, name: `Player-${ws.playerId.slice(0,4)}`, balance: START_BALANCE, bet:0, cashed:false, isHost:false, color: playerColor };
       room.clients.push(ws);
       ws.send(JSON.stringify({ type: 'joined', success: true, code, playerId: ws.playerId }));
       broadcastPlayerList(code);

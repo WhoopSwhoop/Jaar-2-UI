@@ -88,6 +88,8 @@
                     <div id="status" class="status">Waiting for round…</div>
                 </div>
 
+                <canvas id="multGraph" width="800" height="160" style="width:100%;height:160px;margin-top:12px;border-radius:8px;background:linear-gradient(180deg,rgba(255,255,255,0.01),transparent);"></canvas>
+
                 <div style="display:flex;gap:10px;margin-top:12px;align-items:center">
                     <div class="small">Auto cashout will trigger at:</div>
                     <div class="muted-pill" id="autoDisplay">—</div>
@@ -168,6 +170,107 @@
             let rafId = null;
             // server-provided players map when connected
             let playersMap = {};
+
+            // Graph state (multiplier over time)
+            const graphCanvas = document.getElementById('multGraph');
+            let graphCtx = null;
+            let graphDpr = window.devicePixelRatio || 1;
+            let graphData = [];        // {t: seconds, m: multiplier}
+            let graphMarkers = [];     // cashout markers {id, t, m, color}
+            let graphStartTs = 0;
+            let graphDuration = duration;
+
+            function initGraph(){
+                if(!graphCanvas) return;
+                graphCtx = graphCanvas.getContext('2d');
+                const rect = graphCanvas.getBoundingClientRect();
+                graphCanvas.width = Math.floor(rect.width * graphDpr);
+                graphCanvas.height = Math.floor(rect.height * graphDpr);
+                graphCtx.setTransform(graphDpr,0,0,graphDpr,0,0);
+                graphCtx.clearRect(0,0,rect.width,rect.height);
+            }
+
+            function pushGraphPoint(m){
+                if(!graphCanvas) return;
+                const t = (Date.now() - graphStartTs)/1000;
+                graphData.push({t, m});
+                graphData = graphData.filter(p => p.t >= -0.5 && p.t <= (graphDuration + 0.5));
+                drawGraph();
+            }
+
+            function drawGraph(){
+                if(!graphCanvas || !graphCtx) return;
+                const rect = graphCanvas.getBoundingClientRect();
+                const w = rect.width, h = rect.height;
+                graphCtx.clearRect(0,0,w,h);
+
+                // grid
+                graphCtx.fillStyle = 'rgba(255,255,255,0.02)';
+                graphCtx.fillRect(0,0,w,h);
+
+                // compute Y scale
+                const maxSeen = Math.max(1, crashMultiplier || 1, ...graphData.map(p=>p.m || 0));
+                const maxY = Math.max(maxSeen * 1.05, 2);
+                // draw horizontal guide lines
+                graphCtx.strokeStyle = 'rgba(255,255,255,0.04)';
+                graphCtx.lineWidth = 1;
+                for(let i=0;i<=3;i++){
+                    const y = h - (i/3)*h;
+                    graphCtx.beginPath();
+                    graphCtx.moveTo(0,y+0.5);
+                    graphCtx.lineTo(w,y+0.5);
+                    graphCtx.stroke();
+                }
+
+                // draw curve
+                if(graphData.length>0){
+                    graphCtx.beginPath();
+                    graphCtx.lineWidth = 2;
+                    graphCtx.strokeStyle = 'rgba(0,212,255,0.95)';
+                    graphCtx.fillStyle = 'rgba(0,212,255,0.06)';
+                    graphData.forEach((p, idx)=>{
+                        const x = Math.max(0, Math.min(w, (p.t/Math.max(0.0001, graphDuration)) * w));
+                        const y = h - (Math.min(p.m, maxY) / maxY) * h;
+                        if(idx===0) graphCtx.moveTo(x,y);
+                        else graphCtx.lineTo(x,y);
+                    });
+                    // stroke line
+                    graphCtx.stroke();
+                    // fill under curve
+                    graphCtx.lineTo(w,h);
+                    graphCtx.lineTo(0,h);
+                    graphCtx.closePath();
+                    graphCtx.fill();
+                }
+
+                // draw current multiplier label
+                if(graphData.length>0){
+                    const last = graphData[graphData.length-1];
+                    const x = Math.max(0, Math.min(w, (last.t/Math.max(0.0001, graphDuration)) * w));
+                    const y = h - (Math.min(last.m, maxY) / maxY) * h;
+                    graphCtx.beginPath();
+                    graphCtx.arc(x, y, 4, 0, Math.PI*2);
+                    graphCtx.fillStyle = 'white';
+                    graphCtx.fill();
+                    graphCtx.fillStyle = 'rgba(0,0,0,0.8)';
+                    graphCtx.font = '12px system-ui, Arial';
+                    graphCtx.fillText(Number(last.m).toFixed(2) + 'x', Math.min(w-60, x+8), Math.max(14, y-8));
+                }
+
+                // draw cashout markers
+                graphMarkers.forEach(marker=>{
+                    const tx = (marker.t / Math.max(0.0001, graphDuration)) * w;
+                    const ty = h - (Math.min(marker.m, maxY) / maxY) * h;
+                    graphCtx.beginPath();
+                    graphCtx.fillStyle = marker.color || '#fff';
+                    graphCtx.arc(tx, ty, 5, 0, Math.PI*2);
+                    graphCtx.fill();
+                    graphCtx.strokeStyle = 'rgba(0,0,0,0.4)';
+                    graphCtx.stroke();
+                });
+            }
+
+            window.addEventListener('resize', ()=>{ initGraph(); drawGraph(); });
 
             function updateUI(){
                 // if connected and server has player info, prefer that authoritative state
@@ -257,6 +360,8 @@
                 let m = Math.exp(growthRate * t);
                 if(m < 1) m = 1;
                 multiplierEl.textContent = m.toFixed(2) + 'x';
+                // update graph for host
+                pushGraphPoint(m);
                 // host sends ticks to server to relay
                 if(net().connected && net().isHost){ net().send({ type: 'tick', multiplier: m }); }
 
@@ -271,6 +376,8 @@
             function setRemoteMultiplier(m){
                 // Called for non-host clients when receiving tick messages
                 multiplierEl.textContent = Number(m).toFixed(2) + 'x';
+                // update graph
+                pushGraphPoint(Number(m));
                 // check auto cashout for players (will trigger local cashout + notify server)
                 const auto = parseFloat(autoEl.value);
                 if(net().connected && !net().isHost && auto > 0 && !cashedOut && m >= auto){
@@ -352,6 +459,10 @@
                 crashMultiplier = msg.crashMultiplier; duration = msg.duration; growthRate = Math.log(crashMultiplier) / duration;
                 running = true; cashedOut = false; round = msg.round || (round+1);
                 startTime = performance.now(); statusEl.textContent = 'Running…'; multiplierEl.textContent = '1.00x'; updateUI();
+
+                // init graph for the new round
+                graphStartTs = Date.now(); graphDuration = duration; graphData = [{t:0,m:1}]; graphMarkers = [];
+                initGraph(); drawGraph();
             }
 
             function handlePlayerJoined(msg){
@@ -364,6 +475,18 @@
 
             function handlePlayerCashed(msg){
                 addHistory({ label: `Player ${msg.playerId} cashed`, result: `at ${Number(msg.multiplier).toFixed(2)}x` });
+                // add a cashout marker on the graph (estimate time using growthRate)
+                try{
+                    let t = 0;
+                    if(growthRate && growthRate>0) t = Math.log(msg.multiplier) / growthRate;
+                    else {
+                        const closest = graphData.reduce((acc,p)=> Math.abs(p.m - msg.multiplier) < Math.abs(acc.m - msg.multiplier) ? p : acc, graphData[0] || {t:0,m:1});
+                        t = closest ? closest.t : 0;
+                    }
+                    const color = (playersMap[msg.playerId] && playersMap[msg.playerId].color) ? playersMap[msg.playerId].color : '#fff';
+                    graphMarkers.push({ id: msg.playerId, t, m: msg.multiplier, color });
+                    drawGraph();
+                }catch(e){ /* ignore */ }
             }
 
             function onRoundEnd(msg){
@@ -374,7 +497,7 @@
             }
 
             function handlePlayerList(msg){
-                // msg.players = [{id,name,balance,bet,cashed,isHost}, ...]
+                // msg.players = [{id,name,balance,bet,cashed,isHost,color}, ...]
                 playersMap = {};
                 const container = document.getElementById('playersList');
                 if(!container) return;
@@ -385,7 +508,7 @@
                     row.className = 'player-row';
                     if(net().playerId === p.id) row.style.boxShadow = 'inset 0 0 0 2px rgba(0,212,255,0.06)';
                     const left = document.createElement('div');
-                    left.innerHTML = `<div class="player-name">${p.name}${p.isHost? ' (host)':''}</div><div class="player-balance">${p.balance} shots</div>`;
+                    left.innerHTML = `<div style="display:flex;align-items:center;gap:8px"><div class="player-swatch" style="background:${p.color||'#888'}"></div><div><div class="player-name">${p.name}${p.isHost? ' (host)':''}</div><div class="player-balance">${p.balance} shots</div></div></div>`;
                     const right = document.createElement('div');
                     right.style.display = 'flex'; right.style.gap = '8px'; right.style.alignItems='center';
                     if(p.bet && p.bet>0) { const b = document.createElement('div'); b.className='player-bet'; b.textContent = `${p.bet} bet`; right.appendChild(b); }
@@ -404,12 +527,16 @@
                 historyEl.innerHTML = '';
                 multiplierEl.textContent = '1.00x';
                 statusEl.textContent = 'Waiting for round…';
+                // clear graph
+                graphData = []; graphMarkers = []; initGraph(); drawGraph();
                 updateUI();
             }
 
             function setRemoteMultiplier(m){
                 // update multiplier from host ticks
                 multiplierEl.textContent = Number(m).toFixed(2) + 'x';
+                // update graph with received tick
+                pushGraphPoint(Number(m));
                 // check auto cashout for clients
                 const auto = parseFloat(autoEl.value);
                 if(net().connected && !net().isHost && auto > 0 && !cashedOut && m >= auto){
